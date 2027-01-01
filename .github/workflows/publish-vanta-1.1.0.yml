@@ -1,0 +1,28 @@
+name: Publish the approved Vanta 1.1.0 installer
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.actor == 'wgarden481-rgb'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Retrieve only the tested installer from the completed build
+        uses: actions/download-artifact@v4
+        with:
+          name: Vanta-Windows-Installer
+          run-id: '53193790832'
+          github-token: ${{ github.token }}
+          path: installer
+      - name: Publish the one approved release and EXE
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test -s installer/Vanta-Setup.exe
+          gh release create v1.1.0 installer/Vanta-Setup.exe --repo wgarden481-rgb/ai-assistent2.0 --target 1e7eb14a99c54921fc82e6f810669f312aa9542c --title 'Vanta 1.1.0 for Windows' --notes 'Built with Llama. This single installer includes Llama 3.2 1B and the local AI engine. Run Vanta-Setup.exe on Windows 10 22H2 or later (x64). No separate model download or Ollama installation is needed.' --latest
