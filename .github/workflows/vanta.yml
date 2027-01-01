@@ -67,11 +67,18 @@ jobs:
                 await page.getByRole('link', { name: 'Setup', exact: true }).click();
                 assert(page.url().endsWith('#setup'));
                 for (const name of ['Get Vanta', 'Download for Windows']) {
-                  const [download] = await Promise.all([
-                    page.waitForEvent('download'), page.getByRole('link', { name }).click()
-                  ]);
-                  assert.equal(download.suggestedFilename(), 'Vanta-Windows.zip');
-                  assert.deepEqual(await fs.readFile(await download.path()), zip);
+                  const link = page.getByRole('link', { name });
+                  const target = await link.getAttribute('href');
+                  if (target === 'Vanta-Windows.zip') {
+                    const [download] = await Promise.all([page.waitForEvent('download'), link.click()]);
+                    assert.equal(download.suggestedFilename(), 'Vanta-Windows.zip');
+                    assert.deepEqual(await fs.readFile(await download.path()), zip);
+                  } else {
+                    assert.equal(target, 'https://github.com/wgarden481-rgb/ai-assistent2.0/releases/download/v1.1.0/Vanta-Setup.exe');
+                    const response = await page.request.head(target);
+                    assert(response.ok(), 'Installer download returned ' + response.status());
+                    assert.match(response.headers()['content-disposition'] || '', /Vanta-Setup\.exe/i);
+                  }
                 }
                 await page.close();
                 console.log('Website and downloads passed at ' + width + 'px');
