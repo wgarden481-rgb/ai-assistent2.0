@@ -1,0 +1,188 @@
+name: Vanta build, test, and preview
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      live_model:
+        description: Download Ollama and Qwen3 to test an actual AI reply
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Build and test on Windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Build the Windows package and stage the website
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./scripts/Build.ps1 -OutputDirectory ./dist
+          New-Item -ItemType Directory -Path ./dist/preview | Out-Null
+          Copy-Item -LiteralPath ./site/index.html, ./site/orb.webp, ./dist/Vanta-Windows.zip -Destination ./dist/preview
+      - name: Test the launcher from the built ZIP
+        shell: pwsh
+        run: |
+          $testPackage = Join-Path $env:RUNNER_TEMP 'vanta-package'
+          Expand-Archive -LiteralPath ./dist/Vanta-Windows.zip -DestinationPath $testPackage
+          Copy-Item -LiteralPath ./desktop/tests -Destination $testPackage -Recurse
+          node (Join-Path $testPackage 'tests/verify.cjs')
+      - name: Install a browser for the website checks
+        shell: pwsh
+        run: |
+          npm install --no-save --no-package-lock playwright@1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npx playwright install chromium
+      - name: Check desktop and mobile layout and both download links
+        shell: pwsh
+        run: |
+          @'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs/promises');
+          const path = require('node:path');
+          const { pathToFileURL } = require('node:url');
+          const { chromium } = require('playwright');
+          async function verify() {
+            const browser = await chromium.launch();
+            const zip = await fs.readFile('dist/Vanta-Windows.zip');
+            try {
+              for (const width of [1440, 390]) {
+                const page = await browser.newPage({ viewport: { width, height: 920 }, acceptDownloads: true });
+                await page.goto(pathToFileURL(path.resolve('dist/preview/index.html')).href);
+                await page.getByRole('heading', { name: /An AI assistant/ }).waitFor();
+                assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+                await page.waitForFunction(() => document.querySelector('.orb').naturalWidth > 0);
+                await page.getByRole('link', { name: 'Setup', exact: true }).click();
+                assert(page.url().endsWith('#setup'));
+                for (const name of ['Get Vanta', 'Download for Windows']) {
+                  const [download] = await Promise.all([
+                    page.waitForEvent('download'), page.getByRole('link', { name }).click()
+                  ]);
+                  assert.equal(download.suggestedFilename(), 'Vanta-Windows.zip');
+                  assert.deepEqual(await fs.readFile(await download.path()), zip);
+                }
+                await page.close();
+                console.log('Website and downloads passed at ' + width + 'px');
+              }
+            } finally {
+              await browser.close();
+            }
+          }
+          verify().catch(error => { console.error(error); process.exitCode = 1; });
+          '@ | node -
+      - name: Save the tested website and Windows download
+        uses: actions/upload-artifact@v4
+        with:
+          name: vanta-build
+          path: |
+            dist/preview/
+            dist/Vanta.html
+          if-no-files-found: error
+          retention-days: 7
+
+  pages:
+    name: Publish the website preview
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: vanta-pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: vanta-build
+          path: build
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: build/preview
+      - name: Deploy GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+      - name: Verify the hosted page and download
+        env:
+          PREVIEW_URL: ${{ steps.deployment.outputs.page_url }}
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --retry 5 --retry-all-errors "$PREVIEW_URL" -o /tmp/vanta.html
+          grep -q 'Download for Windows' /tmp/vanta.html
+          curl --fail --silent --show-error --retry 5 --retry-all-errors "${PREVIEW_URL%/}/Vanta-Windows.zip" -o /tmp/Vanta-Windows.zip
+          cmp /tmp/Vanta-Windows.zip build/preview/Vanta-Windows.zip
+
+  live:
+    name: Test a real Qwen3 answer
+    if: github.event_name == 'workflow_dispatch' && inputs.live_model
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: vanta-build
+          path: build
+      - name: Run the packaged server with local Ollama and Qwen3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $testRoot = Join-Path $env:RUNNER_TEMP 'vanta-live'
+          New-Item -ItemType Directory -Path $testRoot | Out-Null
+          $archive = Join-Path $testRoot 'ollama.zip'
+          curl.exe --fail --silent --show-error --location --retry 2 --output $archive 'https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-windows-amd64.zip'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the portable Ollama runtime.' }
+          Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $testRoot 'runtime')
+          Remove-Item -LiteralPath $archive
+          $package = Join-Path $testRoot 'package'
+          Expand-Archive -LiteralPath ./build/preview/Vanta-Windows.zip -DestinationPath $package
+          $ollama = Join-Path $testRoot 'runtime/ollama.exe'
+          $env:OLLAMA_HOST = '127.0.0.1:11434'
+          $env:OLLAMA_NO_CLOUD = '1'
+          $env:OLLAMA_MODELS = Join-Path $testRoot 'models'
+          $appProcess = $null
+          $engine = Start-Process -WindowStyle Hidden -FilePath $ollama -ArgumentList 'serve' -PassThru
+          function Wait-Service($Url, $Headers = @{}) {
+            for ($attempt = 0; $attempt -lt 30; $attempt += 1) {
+              try { return Invoke-RestMethod -Uri $Url -Headers $Headers -TimeoutSec 2 } catch { Start-Sleep -Seconds 1 }
+            }
+            throw "Service unavailable at $Url"
+          }
+          try {
+            Wait-Service 'http://127.0.0.1:11434/api/version' | Out-Host
+            $model = 'qwen3:4b-instruct'
+            & $ollama pull $model
+            if ($LASTEXITCODE -ne 0) { throw 'Could not download Qwen3.' }
+            $serverScript = Join-Path $package 'server.ps1'
+            $appProcess = Start-Process -WindowStyle Hidden -FilePath powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'RemoteSigned', '-File', ('"' + $serverScript + '"'), '-NoBrowser', '-Port', '17849') -PassThru
+            $base = 'http://127.0.0.1:17849'
+            $headers = @{ 'X-Vanta-Client' = '1' }
+            $status = Wait-Service "$base/api/status" $headers
+            if ($status.state -ne 'ready') { throw 'Vanta could not find its local model.' }
+            $body = @{ messages = @(@{ role = 'user'; content = 'What is 12 times 8? Answer in one short sentence.' }) } | ConvertTo-Json -Depth 4 -Compress
+            $reply = Invoke-RestMethod -Uri "$base/api/chat" -Method Post -Headers $headers -ContentType 'application/json' -Body $body -TimeoutSec 200
+            if ($reply.model -ne $model -or $reply.message -notmatch '\b96\b' -or $reply.message -match '</?think>') { throw 'The local model did not return the expected answer.' }
+            Write-Host "Verified live Qwen3 reply: $($reply.message)"
+          } finally {
+            foreach ($process in @($appProcess, $engine)) {
+              if ($null -ne $process -and -not $process.HasExited) { Stop-Process -Id $process.Id -ErrorAction SilentlyContinue }
+            }
+          }
