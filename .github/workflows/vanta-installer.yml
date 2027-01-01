@@ -1,0 +1,164 @@
+name: Build offline Windows installer
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  installer:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build the single offline installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Receive-File($Url, $Path) {
+            curl.exe --fail --silent --show-error --location --retry 2 --output $Path $Url
+            if ($LASTEXITCODE -ne 0) { throw "Download failed: $Url" }
+          }
+          $bundle = Join-Path $env:RUNNER_TEMP 'vanta-offline'
+          $stage = Join-Path $bundle 'files'
+          $runtime = Join-Path $stage 'engine'
+          New-Item -ItemType Directory -Path $runtime -Force | Out-Null
+          Copy-Item -LiteralPath ./desktop/app -Destination $stage -Recurse
+          $server = [IO.File]::ReadAllText((Resolve-Path ./desktop/server.ps1))
+          if (-not $server.Contains('127.0.0.1:11434') -or -not $server.Contains('qwen3:4b-instruct')) { throw 'Check offline server defaults against the desktop source.' }
+          $server = $server.Replace('127.0.0.1:11434','127.0.0.1:17844').Replace('qwen3:4b-instruct','llama3.2:1b').Replace('Qwen3 4B','Llama 3.2').Replace('Install the model with: ollama pull llama3.2:1b','Reinstall Vanta to restore the included model.')
+          [IO.File]::WriteAllText((Join-Path $stage 'server.ps1'), $server)
+          foreach ($file in 'app.js', 'index.html') {
+            $appFile = Join-Path $stage "app/$file"
+            $content = [IO.File]::ReadAllText($appFile).Replace('Qwen3 4B','Llama 3.2').Replace('Qwen3 · 4B','Built with Llama · 1B')
+            [IO.File]::WriteAllText($appFile, $content)
+          }
+          $archive = Join-Path $bundle 'ollama.zip'
+          $version = 'v0.40.26'
+          Receive-File "https://github.com/ollama/ollama/releases/download/$version/ollama-windows-amd64.zip" $archive
+          $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+          try {
+            foreach ($entry in $zip.Entries) {
+              if (-not $entry.Name -or $entry.FullName -match '(^|/)(cuda[^/]*|rocm[^/]*|vulkan[^/]*|mlx[^/]*|oneapi[^/]*)(/|$)') { continue }
+              $dest = [IO.Path]::GetFullPath((Join-Path $runtime $entry.FullName))
+              if (-not $dest.StartsWith($runtime + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Unsafe runtime archive path.' }
+              [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
+              [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dest)
+            }
+          } finally { $zip.Dispose() }
+          Remove-Item -LiteralPath $archive
+          Receive-File "https://raw.githubusercontent.com/ollama/ollama/$version/LICENSE" (Join-Path $stage 'Ollama-LICENSE.txt')
+          Receive-File 'https://raw.githubusercontent.com/meta-llama/llama-models/main/models/llama3_2/LICENSE' (Join-Path $stage 'Llama-LICENSE.txt')
+          'Llama 3.2 is licensed under the Llama 3.2 Community License, Copyright © Meta Platforms, Inc. All Rights Reserved.' | Set-Content -LiteralPath (Join-Path $stage 'NOTICE.txt')
+          $env:OLLAMA_HOST = '127.0.0.1:17844'
+          $env:OLLAMA_MODELS = Join-Path $stage 'models'
+          $env:OLLAMA_NO_CLOUD = '1'
+          $ollama = Join-Path $runtime 'ollama.exe'
+          $engineLog = Join-Path $bundle 'ollama.log'
+          $engine = Start-Process -WindowStyle Hidden -FilePath $ollama -ArgumentList 'serve' -PassThru -RedirectStandardError $engineLog
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 45 -and -not $ready; $i++) {
+              if ($engine.HasExited) { throw (Get-Content -LiteralPath $engineLog -Raw) }
+              try { $null = Invoke-RestMethod 'http://127.0.0.1:17844/api/version' -TimeoutSec 2; $ready = $true } catch { Start-Sleep -Seconds 1 }
+            }
+            if (-not $ready) { throw 'Ollama did not start.' }
+            & $ollama pull llama3.2:1b
+            if ($LASTEXITCODE -ne 0) { throw 'Llama download did not finish.' }
+          } finally {
+            if (-not $engine.HasExited) { Stop-Process -Id $engine.Id; $engine.WaitForExit() }
+          }
+          @'
+          param([switch]$NoBrowser)
+          $ErrorActionPreference = 'Stop'
+          $engine = $null
+          try {
+              $env:OLLAMA_HOST = '127.0.0.1:17844'
+              $env:OLLAMA_MODELS = Join-Path $PSScriptRoot 'models'
+              $env:OLLAMA_NO_CLOUD = '1'
+              $env:OLLAMA_KEEP_ALIVE = '2m'
+              Write-Host 'Starting Vanta and its built-in Llama model. Press Ctrl+C to exit.'
+              $engine = Start-Process -WindowStyle Hidden -FilePath (Join-Path $PSScriptRoot 'engine/ollama.exe') -ArgumentList 'serve' -PassThru
+              $ready = $false
+              for ($i = 0; $i -lt 45 -and -not $ready; $i++) {
+                  if ($engine.HasExited) { throw 'Close any other Vanta window and try again.' }
+                  try {
+                      $tags = Invoke-RestMethod 'http://127.0.0.1:17844/api/tags' -TimeoutSec 2
+                      $ready = @($tags.models | Where-Object { $_.name -eq 'llama3.2:1b' }).Count -gt 0
+                  } catch {}
+                  if (-not $ready) { Start-Sleep -Seconds 1 }
+              }
+              if (-not $ready) { throw 'Reinstall Vanta to restore the built-in model.' }
+              & (Join-Path $PSScriptRoot 'server.ps1') -Port 17845 -NoBrowser:$NoBrowser
+          } catch {
+              Write-Host $_.Exception.Message -ForegroundColor Red
+              if (-not $NoBrowser) { Read-Host 'Press Enter to close' | Out-Null }
+              exit 1
+          } finally {
+              if ($null -ne $engine -and -not $engine.HasExited) { Stop-Process -Id $engine.Id -ErrorAction SilentlyContinue }
+          }
+          '@ | Set-Content -LiteralPath (Join-Path $stage 'Start-Vanta.ps1') -Encoding utf8BOM
+          @'
+          [Setup]
+          AppId=VantaOffline
+          AppName=Vanta
+          AppVersion=1.1
+          DefaultDirName={localappdata}\Programs\Vanta
+          DisableProgramGroupPage=yes
+          PrivilegesRequired=lowest
+          ArchitecturesAllowed=x64os
+          MinVersion=10.0.19045
+          OutputDir=release
+          OutputBaseFilename=Vanta-Setup
+          Compression=none
+          SolidCompression=no
+          [Files]
+          Source: "files\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+          [Icons]
+          Name: "{userprograms}\Vanta"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy RemoteSigned -File ""{app}\Start-Vanta.ps1"""; WorkingDir: "{app}"
+          [Run]
+          Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy RemoteSigned -File ""{app}\Start-Vanta.ps1"""; Description: "Launch Vanta"; Flags: postinstall nowait skipifsilent
+          '@ | Set-Content -LiteralPath (Join-Path $bundle 'Vanta.iss') -Encoding ascii
+          $compiler = Get-ChildItem -Path (Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Inno Setup */ISCC.exe') -File | Select-Object -First 1
+          if (-not $compiler) { throw 'Inno Setup is unavailable on this runner.' }
+          & $compiler.FullName (Join-Path $bundle 'Vanta.iss')
+          if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
+          $exe = Get-Item -LiteralPath (Join-Path $bundle 'release/Vanta-Setup.exe')
+          if ($exe.Length -ge 2GB) { throw 'The installer exceeds the GitHub release asset limit.' }
+          "VANTA_INSTALLER=$($exe.FullName)" >> $env:GITHUB_ENV
+          Write-Host "Built $($exe.Length) byte installer."
+      - name: Test the installed EXE with its included model
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $install = Join-Path $env:RUNNER_TEMP 'vanta-installed-test'
+          $setup = Start-Process -FilePath $env:VANTA_INSTALLER -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $install + '"')) -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Installer exited with code $($setup.ExitCode)." }
+          $launch = Join-Path $install 'Start-Vanta.ps1'
+          $launchLog = Join-Path $env:RUNNER_TEMP 'vanta-start.log'
+          $app = Start-Process -WindowStyle Hidden -FilePath powershell.exe -ArgumentList @('-NoProfile','-ExecutionPolicy','RemoteSigned','-File',('"' + $launch + '"'),'-NoBrowser') -PassThru -RedirectStandardOutput $launchLog
+          $headers = @{ 'X-Vanta-Client' = '1' }
+          $base = 'http://127.0.0.1:17845'
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 75 -and -not $ready; $i++) {
+              if ($app.HasExited) { Get-Content $launchLog; throw 'The installed launcher exited.' }
+              try { $ready = (Invoke-RestMethod "$base/api/status" -Headers $headers -TimeoutSec 3).state -eq 'ready' } catch { Start-Sleep -Seconds 1 }
+            }
+            if (-not $ready) { throw 'The installed app did not start with the bundled model.' }
+            $body = @{ messages = @(@{role='user';content='What is 12 times 8? Give one short answer.'}) } | ConvertTo-Json -Depth 4 -Compress
+            $answer = Invoke-RestMethod "$base/api/chat" -Method Post -Headers $headers -ContentType 'application/json' -Body $body -TimeoutSec 200
+            if ($answer.model -ne 'llama3.2:1b' -or $answer.message -notmatch '\b96\b') { throw 'Unexpected reply from the included Llama model.' }
+            Write-Host "Installed EXE answered with its bundled model: $($answer.message)"
+          } finally {
+            if (-not $app.HasExited) { taskkill.exe /PID $app.Id /T /F | Out-Host }
+          }
+      - name: Save the tested Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vanta-Windows-Installer
+          path: ${{ env.VANTA_INSTALLER }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
