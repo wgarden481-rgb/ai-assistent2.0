@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080f0d">
+  <meta name="description" content="Download Vanta, a personal AI assistant for Windows that runs on your computer with Ollama and Qwen3.">
+  <title>VANTA — An AI assistant on your terms</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --base: #080f0d;
+      --surface: #0d1712;
+      --line: #293d32;
+      --text: #f1f5ea;
+      --muted: #a4b6aa;
+      --accent: #dcfa80;
+      --max: 1240px;
+      font-family: Inter, 'Segoe UI', system-ui, sans-serif;
+      color: var(--text);
+      background: var(--base);
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; }
+    a { color: inherit; }
+    a:focus-visible { outline: 2px solid var(--accent); outline-offset: 5px; }
+    img { display: block; max-width: 100%; }
+    .wrap { width: min(var(--max), calc(100% - 104px)); margin-inline: auto; }
+    .mono { font-family: 'Cascadia Code', Consolas, monospace; }
+    .header { border-bottom: 1px solid var(--line); }
+    .header-inner { min-height: 76px; display: flex; justify-content: space-between; align-items: center; gap: 20px; }
+    .brand { display: inline-flex; align-items: center; gap: 11px; text-decoration: none; font-size: 21px; font-weight: 800; letter-spacing: .18em; }
+    .mark { width: 30px; height: 30px; position: relative; display: grid; place-items: center; color: var(--accent); border: 1px solid currentColor; border-radius: 50%; }
+    .mark::before { content: ''; width: 18px; aspect-ratio: 1; border-radius: 50%; border: 1px solid currentColor; }
+    .mark::after { content: ''; position: absolute; width: 5px; aspect-ratio: 1; border-radius: 50%; background: currentColor; box-shadow: 0 0 10px currentColor; }
+    nav { display: flex; align-items: center; gap: 30px; }
+    .nav-link { color: var(--muted); text-decoration: none; font-size: 14px; font-weight: 600; }
+    .nav-link:hover { color: var(--text); }
+    .small-button { display: inline-flex; align-items: center; gap: 9px; border: 1px solid #506151; padding: 9px 14px; border-radius: 6px; color: var(--accent); }
+    .small-button:hover { background: #1c281b; color: var(--accent); }
+    .hero { display: grid; grid-template-columns: 1.04fr 1fr; align-items: center; min-height: 535px; isolation: isolate; }
+    .hero-copy { padding-block: 68px 65px; position: relative; z-index: 1; }
+    h1 { margin: 0; font-size: clamp(3.25rem, 6.2vw, 5.65rem); line-height: .99; font-weight: 750; letter-spacing: -.072em; }
+    h1 span { display: block; color: var(--accent); }
+    .lede { margin: 25px 0 28px; max-width: 39ch; font-size: clamp(1rem, 1.55vw, 1.23rem); line-height: 1.66; color: var(--muted); }
+    .button { display: inline-flex; align-items: center; justify-content: center; gap: 12px; min-height: 54px; padding: 0 21px; border-radius: 7px; font-size: 15px; font-weight: 750; color: var(--base); text-decoration: none; background: var(--accent); transition: background-color 150ms, transform 150ms; }
+    .button:hover { background: #edffb6; transform: translateY(-2px); }
+    .button .arrow { font-size: 21px; line-height: 1; }
+    .requirements { margin: 14px 0 0; font-size: .72rem; letter-spacing: .025em; color: var(--muted); }
+    .visual { position: relative; margin: 0 -30px 0 -37px; align-self: stretch; display: grid; place-items: center; }
+    .orb { width: min(100%, 570px); height: auto; aspect-ratio: 1; object-fit: contain; mask-image: radial-gradient(circle closest-side, #000 76%, transparent 100%); }
+    .visual-caption { position: absolute; bottom: 12%; right: 8%; color: var(--muted); font-size: .72rem; letter-spacing: .10em; display: flex; align-items: center; gap: 9px; }
+    .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px #dcfa807a; }
+    .facts { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-block: 1px solid var(--line); }
+    .facts li { display: flex; gap: 12px; align-items: center; padding: 21px 26px; color: var(--text); font-size: .94rem; font-weight: 650; }
+    .facts li:first-child { padding-left: 0; }
+    .facts li + li { border-left: 1px solid var(--line); }
+    .fact-icon { color: var(--accent); font-family: Consolas, monospace; font-size: 1.22rem; line-height: 1; }
+    .setup { padding-block: 69px 62px; scroll-margin-top: 20px; }
+    h2 { margin: 0 0 27px; font-size: clamp(2rem, 3.8vw, 3.4rem); letter-spacing: -.055em; line-height: 1.1; }
+    .steps { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 25px; counter-reset: steps; }
+    .steps li { counter-increment: steps; padding-top: 19px; border-top: 1px solid var(--line); }
+    .steps li::before { content: '0' counter(steps); color: var(--accent); font: .82rem Consolas, monospace; }
+    h3 { margin: 12px 0 7px; font-size: 1.24rem; letter-spacing: -.02em; }
+    .steps p { color: var(--muted); font-size: .94rem; line-height: 1.65; margin: 0; }
+    .steps a { text-underline-offset: 3px; color: var(--accent); }
+    .footer { border-top: 1px solid var(--line); }
+    .footer-inner { min-height: 66px; display: flex; align-items: center; justify-content: space-between; gap: 18px; color: var(--muted); font-size: .78rem; }
+    .footer-brand { letter-spacing: .13em; }
+    .footer a { text-underline-offset: 3px; }
+    @media (max-width: 1050px) {
+      .wrap { width: calc(100% - 72px); }
+      .hero { min-height: 465px; }
+      .visual-caption { bottom: 10%; }
+    }
+    @media (max-width: 760px) {
+      .wrap { width: calc(100% - 40px); }
+      .header-inner { min-height: 66px; }
+      nav { gap: 16px; }
+      .hero { grid-template-columns: 1fr; }
+      .hero-copy { padding: 54px 0 0; }
+      h1 { font-size: clamp(2.85rem, 10.6vw, 5rem); }
+      .visual { margin: -3px 0 -10px; }
+      .orb { width: min(100%, 460px); }
+      .visual-caption { right: 3%; bottom: 12%; }
+      .facts li { font-size: .78rem; padding: 14px 10px; gap: 6px; }
+      .fact-icon { font-size: 1rem; }
+      .setup { padding-block: 48px; }
+      .steps { grid-template-columns: 1fr; gap: 20px; }
+    }
+    @media (max-width: 360px) {
+      .header-inner, nav { gap: 10px; }
+      .brand { gap: 8px; font-size: 18px; letter-spacing: .13em; }
+      .mark { width: 26px; height: 26px; }
+      .small-button { padding-inline: 9px; }
+    }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
+  </style>
+</head>
+<body>
+  <header class="header">
+    <div class="wrap header-inner">
+      <a class="brand" href="#top" aria-label="Vanta home"><span class="mark" aria-hidden="true"></span>VANTA</a>
+      <nav aria-label="Main navigation">
+        <a class="nav-link" href="#setup">Setup</a>
+        <a class="nav-link small-button" href="Vanta-Windows.zip" download="Vanta-Windows.zip">Get Vanta <span aria-hidden="true">↓</span></a>
+      </nav>
+    </div>
+  </header>
+  <main id="top" class="wrap">
+    <section class="hero" aria-labelledby="hero-heading">
+      <div class="hero-copy">
+        <h1 id="hero-heading">An AI assistant.<span>On your terms.</span></h1>
+        <p class="lede">A personal AI for Windows. Ask questions, learn something new, or work through an idea. Vanta runs on your PC.</p>
+        <a class="button" href="Vanta-Windows.zip" download="Vanta-Windows.zip"><span class="arrow" aria-hidden="true">↓</span>Download for Windows</a>
+        <p class="requirements mono">Windows 10 22H2 or later · 64-bit</p>
+      </div>
+      <figure class="visual" aria-label="Glowing green Vanta core surrounded by radar rings">
+        <img class="orb" src="orb.webp" width="1254" height="1254" alt="">
+        <figcaption class="visual-caption mono"><span class="dot" aria-hidden="true"></span>Qwen3 4B · local model</figcaption>
+      </figure>
+    </section>
+    <ul class="facts" aria-label="Vanta features">
+      <li><span class="fact-icon" aria-hidden="true">◎</span>Runs on your PC</li>
+      <li><span class="fact-icon" aria-hidden="true">∞</span>No message caps</li>
+      <li><span class="fact-icon" aria-hidden="true">◇</span>Offline after setup</li>
+    </ul>
+    <section class="setup" id="setup" aria-labelledby="setup-heading">
+      <h2 id="setup-heading">Set up in three steps.</h2>
+      <ol class="steps">
+        <li><h3>Download Vanta</h3><p>Extract the ZIP, then double-click <strong>Start Vanta.cmd</strong>. If Windows blocks the script, the package’s README has instructions.</p></li>
+        <li><h3>Set up Ollama</h3><p>Install and open <a href="https://ollama.com/download/windows">Ollama for Windows</a>, then follow the in-app setup to download Qwen3 4B (about 2.5 GB).</p></li>
+        <li><h3>Start a conversation</h3><p>Ask a question in Vanta once the model is ready. There’s no account, API key, or subscription, and chat can run offline.</p></li>
+      </ol>
+    </section>
+  </main>
+  <footer class="footer">
+    <div class="wrap footer-inner"><span class="footer-brand mono">VANTA / LOCAL AI</span><a href="https://ollama.com/library/qwen3:4b-instruct">Qwen3 4B model details</a></div>
+  </footer>
+</body>
+</html>
